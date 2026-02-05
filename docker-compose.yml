@@ -1,0 +1,108 @@
+version: '3.8'
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - medical-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9093,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9093,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_MESSAGE_MAX_BYTES: 10485760
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+    networks:
+      - medical-network
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    container_name: api-gateway
+    ports:
+      - "5000:5000"
+    environment:
+      - KAFKA_BROKER=kafka:9093
+    depends_on:
+      kafka:
+        condition: service_healthy
+    volumes:
+      - ./templates:/app/templates
+    restart: unless-stopped
+    networks:
+      - medical-network
+
+  orchestrator:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.orchestrator
+    container_name: orchestrator
+    environment:
+      - KAFKA_BROKER=kafka:9093
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - medical-network
+
+  shoulder-worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.shoulder
+    environment:
+      - KAFKA_BROKER=kafka:9093
+      - MODEL_PATH=/app/models/shoulder_model_cpu.pth
+    depends_on:
+      kafka:
+        condition: service_healthy
+    volumes:
+      - ./models:/app/models:ro
+    restart: unless-stopped
+    networks:
+      - medical-network
+    deploy:
+      replicas: 1
+
+  knee-worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.knee
+    environment:
+      - KAFKA_BROKER=kafka:9093
+      - MODEL_PATH=/app/models/knee_model.pt
+    depends_on:
+      kafka:
+        condition: service_healthy
+    volumes:
+      - ./models:/app/models:ro
+    restart: unless-stopped
+    networks:
+      - medical-network
+    deploy:
+      replicas: 1
+
+networks:
+  medical-network:
+    driver: bridge
